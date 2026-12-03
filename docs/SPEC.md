@@ -32,6 +32,27 @@
 
 查询也接受 ` 节目=值`，可直接提供 `program`。同一字段在两处给值时必须一致。
 
+## 补召回与核验预算
+
+默认查询只签发有正向检索证据的词面候选（`test_empty_query_evidence...` 锁定该约束）。编目员需要「词面凑不够时补位」时，在同一 `POST /api/find-recording` 报文里开启补召回；也可以使用别名路由 `POST /api/find-recording/supplement`、`/api/find-recording/supplement-recall`、`POST /api/supplement-recall`（等价于带 `supplement: true`），或 CLI `python3 -m aircheck supplement --input 文件`（该子命令强制开启补位）。
+
+| 字段（请求顶层，亦可放入 `facts`） | 类型 | 含义 |
+|---|---|---|
+| `supplement` | 布尔 | 开启词面外补位；别名 `supplement_recall`、`supplementary_recall`、`backfill`、`fill_recall`、`fill` |
+| `verify_budget` | 整数 `0..1000000` | 本次请求各路共用的深查预算；省略表示不设上限。别名 `verification_budget`、`check_budget`、`deep_check_budget`、`audit_budget`、`verify_limit`、`budget` |
+| `supplement_limit` | 整数 `1..100` | 补位最多新增签位数；省略时取 `limit - 已核准词面签数`。别名 `fill_limit`、`supplement_slots`、`slots` 等 |
+
+也接受嵌套写法 `"supplement": {"enabled": true, "budget": 4, "slots": 2}`。同一控制项在顶层与 `facts`（或嵌套对象）给出不一致值时返回 `CONFLICTING_SUPPLEMENT_OPTION` / `CONFLICTING_VERIFY_BUDGET`。
+
+处理顺序：主路径（BM25F 词面、proximity、domain 秩融合）与业务裁决照旧；随后补位路径在**当前发布版**的可见目录中，按询单 `program` 与 `duration` 精确相等、`copy=true` 时要求 `fields.copy_allowed=true`、通过市场/时间窗/受众/停用信号可见性校验，且未被主路径处理过的音轨里，按时基完整度排序补位——不要求命中任何查询词。补位候选与主路径候选共用同一份 `VerifyBudget`：每深查一条候选消耗一个额度，预算到上限即停止后续深查；主路径中未及深查的候选记 `VERIFY_BUDGET_EXHAUSTED`，补位扫描置 `stopped=true`。已核准候选（无论来自哪条路）照常进入 `rows` 出签，补位行的 `sources` 含 `"supplement"`、`supplement=true`，`details` 带 `supplement_fill` 与 `fill_basis="program+duration+copy"`，并仍经过同一套节目/时长/复制权/时基缺口裁决。
+
+响应在既有字段之外新增：
+
+- `supplement`：`{enabled, mode, route, budget, pool, verified, accepted, refused, stopped, slots, entries, reasons}`；`budget` 为共享预算的 `{limit, used, remaining, exhausted, checks}` 审计账。
+- `verification`：`{budget, shared, primary_checks, supplement_checks, routes}`；顶层另有 `verify_budget` / `verification_budget` 预算摘要与 `backfill` / `supplemental` 等同义报告别名。
+
+每次请求都从当前词典、发布版目录与事件快照重算，补召回不缓存裁决；目录发布更新或音轨撤回/停用后，同一 `request` 键的重试也会改判并覆写回执，签中只可能出现当前版仍可用的音轨（撤回件保留在跨回滚墓碑中，不会被补位重新选入）。
+
 ## 写入和发布
 
 | 路由 | 关键字段 | 处理 |

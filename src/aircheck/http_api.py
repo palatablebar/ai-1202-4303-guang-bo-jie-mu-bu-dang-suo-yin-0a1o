@@ -31,8 +31,11 @@ def authorized(header, *, write=False):
 
 
 def table(desk):
+    supplement_routes = (ROUTE+'/supplement', ROUTE+'/supplement-recall',
+                         '/api/supplement-recall', '/api/supplement')
     public = {('GET','/healthz'):(0,desk.health),('GET','/api/state'):(2,desk.inspect),
               ('POST',ROUTE):(1,desk.lookup),('POST',ROUTE+'/batch'):(1,desk.lookup_many)}
+    public.update({('POST',path):(1,desk.lookup) for path in supplement_routes})
     staff = {('POST',uri):(2,handler) for uri,handler in zip(('/api/import','/api/publish','/api/rollback','/api/signals'),
                                                           (desk.stage,desk.release,desk.restore,desk.update),strict=True)}
     index = {'reads':['GET /routes',*(f'{method} {uri}' for method,uri in public)],

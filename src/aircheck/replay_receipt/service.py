@@ -21,8 +21,8 @@ def guard(connection, owner, request, message):
     return record,signature
 
 
-def issue(connection, original, owner, stamp, frame, terms, retrieval, policy):
-    values = render(frame,terms,retrieval,policy).summary()
+def issue(connection, original, owner, stamp, frame, terms, retrieval, policy, recall=None):
+    values = render(frame,terms,retrieval,policy,recall).summary()
     row = (owner,frame.request,stamp,values['edition'],values['signal_head'],terms.original,stable(values))
     info = connection.execute('''INSERT INTO served_requests VALUES (?,?,?,?,?,?,?)
         ON CONFLICT(owner,request_id) DO UPDATE SET

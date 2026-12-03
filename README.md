@@ -22,6 +22,8 @@ PYTHONPATH=src python3 -m aircheck status
 
 `bootstrap` 把随附数据写入空台账。`find-recording --input 文件` 读取一条 JSON 查询，`import`、`publish`、`rollback`、`signal` 接受同样的输入方式。`--input -` 从标准输入读取。请求结构见 [接口与数据说明](docs/SPEC.md)。
 
+词面核准签位不足时，可在查询里加 `"supplement": true` 开启补召回：服务在当前目录中按询单节目号、时长与复制权补位（即使音轨不含查询词），补位候选与主路径共用 `"verify_budget"` 核验预算，到上限即停、已核准照常发签；目录更新或撤回后每次查询重新改判。`python3 -m aircheck supplement --input 文件` 与 `POST /api/find-recording/supplement` 是强制开启补位的等价入口。完整字段与响应见 [SPEC.md](docs/SPEC.md#补召回与核验预算)，模块与回归编号见 [DEPTH.md](docs/DEPTH.md)。
+
 ## 启动服务
 
 ```bash

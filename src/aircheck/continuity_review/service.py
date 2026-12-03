@@ -1,8 +1,9 @@
 from dataclasses import dataclass, replace
 from math import isfinite
 
-from .contracts import Decision, DubbingQuery
-from .review_rules import evaluate, recording_timebase, verify_need, playback_disposition
+from .contracts import Decision, DubbingQuery, refuse
+from .review_rules import (BUDGET_EXHAUSTED_REASON, evaluate_one, rank_allowed,
+                           recording_timebase, verify_need, playback_disposition)
 from ..primitives import Problem
 
 
@@ -15,13 +16,25 @@ class ServiceResult:
     review: dict
 
 
-def decide(retrieval, live, frame, intent):
+def decide(retrieval, live, frame, intent, budget=None):
     if retrieval.edition != live.edition or intent.stamp != retrieval.stamp:
         raise Problem('POLICY_VERSION_CHANGED', status=409)
     requirements = DubbingQuery.read(intent.facts)
     verify_need(requirements)
-    evaluated = evaluate(retrieval.hits, requirements, frame, live.states, intent)
-    evaluated = tuple(evaluated)
+    evaluated = []
+    for hit in retrieval.hits:
+        # All routes draw on one shared verification budget. At the cap the
+        # remaining candidates skip deep verification but still get a verdict.
+        if budget is not None and not budget.consume(target=hit.row['key'],
+                                                     route=','.join(hit.routes) or 'recall'):
+            evaluated.append(refuse(hit, BUDGET_EXHAUSTED_REASON,
+                                     budget_remaining=budget.remaining, budget_limit=budget.limit))
+            continue
+        decision = evaluate_one(hit, requirements)
+        if budget is not None:
+            budget.note(verdict=decision.reason)
+        evaluated.append(decision)
+    evaluated = tuple(rank_allowed(evaluated) + [entry for entry in evaluated if not entry.eligible])
     expected = {hit.row['key'] for hit in retrieval.hits}
     seen = {entry.hit.row['key'] for entry in evaluated}
     if seen != expected or len(evaluated) != len(seen):

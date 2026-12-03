@@ -4,6 +4,9 @@ from itertools import pairwise
 from .contracts import allow, refuse
 
 
+BUDGET_EXHAUSTED_REASON = 'VERIFY_BUDGET_EXHAUSTED'
+
+
 def intervals(edges, expected):
     if len(edges) % 2 or not edges:
         return None
@@ -27,30 +30,34 @@ def gaps(merged, expected):
     return tuple((a[1], b[0]) for a, b in pairwise(bars) if b[0] > a[1])
 
 
-def evaluate(hits, requirements, frame, states, intent):
-    candidates, rejected = [], []
-    for hit in hits:
-        info = hit.row['fields']
-        if info['program'] != requirements.program or info['duration'] != requirements.duration:
-            rejected.append(refuse(hit, 'PROGRAM_SIGNATURE_MISMATCH'))
-            continue
-        if requirements.copy and not info['copy_allowed']:
-            rejected.append(refuse(hit, 'COPY_NOT_LICENSED'))
-            continue
-        merged = intervals(info['segments'], requirements.duration)
-        if merged is None:
-            rejected.append(refuse(hit, 'BROKEN_TIMECODE_MAP'))
-            continue
-        holes = gaps(merged, requirements.duration)
-        missing = [e-s for s,e in holes]
-        loss = sum(missing)
-        coverage = (requirements.duration-loss) / requirements.duration
-        if loss > requirements.max_loss or max(missing, default=0) > requirements.max_gap:
-            rejected.append(refuse(hit, 'SEGMENT_GAP', missing_seconds=loss, gaps=holes))
-            continue
-        candidates.append(allow(hit, 'CONTINUOUS_COPY', coverage, loss_seconds=loss, coverage=coverage,
-                                normalized_segments=merged, ingest_db=info['ingest_db'], gaps=holes))
-    return sorted(candidates, key=lambda row: (-row.value, abs(row.details['ingest_db']+12), row.hit.row['key'])) + rejected
+def evaluate_one(hit, requirements):
+    """Adjudicate a single candidate through the full continuity and rights rules."""
+    info = hit.row['fields']
+    if info['program'] != requirements.program or info['duration'] != requirements.duration:
+        return refuse(hit, 'PROGRAM_SIGNATURE_MISMATCH')
+    if requirements.copy and not info['copy_allowed']:
+        return refuse(hit, 'COPY_NOT_LICENSED')
+    merged = intervals(info['segments'], requirements.duration)
+    if merged is None:
+        return refuse(hit, 'BROKEN_TIMECODE_MAP')
+    holes = gaps(merged, requirements.duration)
+    missing = [e-s for s,e in holes]
+    loss = sum(missing)
+    coverage = (requirements.duration-loss) / requirements.duration
+    if loss > requirements.max_loss or max(missing, default=0) > requirements.max_gap:
+        return refuse(hit, 'SEGMENT_GAP', missing_seconds=loss, gaps=holes)
+    return allow(hit, 'CONTINUOUS_COPY', coverage, loss_seconds=loss, coverage=coverage,
+                 normalized_segments=merged, ingest_db=info['ingest_db'], gaps=holes)
+
+
+def rank_allowed(decisions):
+    return sorted((entry for entry in decisions if entry.eligible),
+                   key=lambda row: (-row.value, abs(row.details['ingest_db']+12), row.hit.row['key']))
+
+
+def evaluate(hits, requirements, frame=None, states=None, intent=None):
+    decisions = [evaluate_one(hit, requirements) for hit in hits]
+    return rank_allowed(decisions) + [entry for entry in decisions if not entry.eligible]
 
 
 

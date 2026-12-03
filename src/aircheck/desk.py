@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 from .recording_manifest import service as intake
 from .airplay_cuts import service as versions
 from .dubbing_query import service as language
@@ -5,6 +7,9 @@ from .segment_postings import service as finder
 from .continuity_review import service as review
 from .rights_notices import service as signals
 from .replay_receipt import service as results
+from .supplement_recall.budget import VerifyBudget
+from .supplement_recall.options import control_fact_keys, parse_options
+from .supplement_recall.service import build_recall_report, supplement_recall
 from .domain import MARKET, FIELD_RULES
 from .primitives import Principal, Problem, RequestFrame, integer, key, moment, record, vector
 from .store import Store
@@ -26,9 +31,38 @@ class QuerySession:
         earlier, token = results.guard(self.conn,self.owner,request.request,raw)
         snapshot = signals.snapshot(self.conn,self.release,request.at)
         parsed = language.prepare(request,self.release,transcript)
+        # 补召回控制项是路由参数，不属于询单业务事实；裁决前从 facts 中剥离，
+        # 保持 DubbingQuery 对未知事实的严格校验。
+        options = parse_options(raw, request.facts)
+        control_keys = control_fact_keys()
+        if any(key in parsed.facts for key in control_keys):
+            parsed = replace(parsed, facts={k: v for k, v in parsed.facts.items()
+                                            if k not in control_keys})
+        # 各路（词面融合 + 补位扫描）共用同一份核验预算，到上限即停。
+        budget = VerifyBudget(options.budget_limit)
         candidates = finder.retrieve(parsed,self.release,request,snapshot)
-        output = review.decide(candidates,snapshot,request,parsed)
-        return results.issue(self.conn,earlier,self.owner,token,request,parsed,candidates,output)
+        output = review.decide(candidates,snapshot,request,parsed,budget=budget)
+        merged_retrieval = candidates
+        merged_policy = output
+        recall = None
+        if options.enabled:
+            remaining = options.slots
+            if remaining is None:
+                remaining = max(0, request.size - len(output.allowed))
+            outcome = supplement_recall(self.release, request, parsed, snapshot,
+                                        candidates, output, budget=budget, slots=remaining)
+            if outcome.hits:
+                merged_retrieval = replace(
+                    candidates,
+                    hits=candidates.hits + outcome.hits,
+                    route_counts={**candidates.route_counts, **outcome.route_counts})
+                merged_policy = replace(
+                    output,
+                    allowed=output.allowed + outcome.allowed,
+                    withheld=output.withheld + outcome.withheld)
+            recall = build_recall_report(options, budget, outcome)
+        return results.issue(self.conn,earlier,self.owner,token,request,parsed,
+                             merged_retrieval,merged_policy,recall=recall)
 
 
 class Desk:
@@ -63,6 +97,17 @@ class Desk:
     def lookup(self, payload, actor):
         with self.store.transaction(write=True) as sql:
             return QuerySession(sql,actor).answer(payload)
+
+    def supplement_recall(self, payload, actor):
+        """补档入口的补召回视图：强制开启词面外补位，其余契约与 find-recording 相同。"""
+        forced = dict(payload)
+        forced['supplement'] = True
+        return self.lookup(forced, actor)
+
+    supplement = supplement_recall
+    supplemental_recall = supplement_recall
+    fill_recall = supplement_recall
+    backfill = supplement_recall
 
     def lookup_many(self, arguments, actor):
         with self.store.transaction(write=True) as sql:

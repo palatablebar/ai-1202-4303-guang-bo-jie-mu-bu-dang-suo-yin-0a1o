@@ -9,6 +9,7 @@ def public_entry(chosen, rank):
     view['sources'] = [how for how in card.routes]
     view['matched'] = [span for span in card.overlap]
     view['score'] = round(chosen.value,6)
+    view['supplement'] = bool(chosen.details.get('supplement_fill'))
     return view
 
 
@@ -38,7 +39,7 @@ from .contracts import Receipt
 from ..primitives import Problem
 
 
-def render(frame, terms, retrieval, policy):
+def render(frame, terms, retrieval, policy, recall=None):
     if terms.edition != policy.edition or retrieval.edition != terms.edition:
         raise Problem('RECEIPT_VERSION_MISMATCH', status=409)
     entries, reasons, metrics = compile_result(frame, terms, retrieval, policy)
@@ -49,6 +50,8 @@ def render(frame, terms, retrieval, policy):
                'business_checks':policy.review,'retrieval_paths':retrieval.route_counts, 'versions':{'terms':terms.edition,'index':retrieval.edition,
                    'policy':policy.edition,'receipt':policy.edition},
                'business_result':operational_view(entries,reasons,terms), 'recording_copy': recording_copy(entries,metrics)}
+    if recall:
+        receipt.update(recall)
     return Receipt(policy.edition, terms.stamp, policy.signal_head, frame.request, receipt)
 
 
